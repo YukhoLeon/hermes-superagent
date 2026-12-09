@@ -4,12 +4,15 @@
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1              # 按 superagent.config.json 部署
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun      # 只打印将要执行的命令，不改任何东西
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -SkipCron    # 不建看门狗 cron
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -SkillsOnly  # 只同步技能（改完技能后用这个），其余一概不动
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Config 另一个.json
 #
 # 做什么（每一步都幂等）：
 #   1. 定位 hermes 和 HERMES_HOME
 #   2. 缺失的 profile 用 --clone 创建（继承默认 profile 的模型和密钥），并写入描述
-#   3. 安装四个角色的 SOUL.md（旧文件备份到 backup\<时间戳>\）、技能、看门狗脚本
+#   3. 安装各角色的 SOUL.md（旧文件备份到 backup\<时间戳>\）、技能、看门狗脚本
+#      技能以本仓库 skills\superagent 为唯一源头：默认 profile 装全套；各角色只装配置里 skills 列出的，
+#      清单外的 superagent 技能会从该角色目录移除（只动本仓库有的技能名，别的技能不碰）
 #   4. 写 kanban 配置：orchestrator_profile / default_assignee / auto_decompose / review_dispatch
 #   5. 收窄 Router 的工具，按配置设置各角色模型
 #   6. 如配置了投递目标，创建看门狗 cron（已存在则跳过）
@@ -20,7 +23,8 @@
 param(
     [string]$Config = "",
     [switch]$DryRun,
-    [switch]$SkipCron
+    [switch]$SkipCron,
+    [switch]$SkillsOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -95,8 +99,68 @@ function Copy-WithBackup([string]$Src, [string]$Dst, [string]$BackupDir, [string
     Copy-Item $Src $Dst -Force
 }
 
+function Sync-SkillSet([string]$TargetRoot, [string[]]$Wanted, [string]$Label) {
+    # 把仓库里的 superagent 技能镜像到一个 skills\superagent 目录：清单内的覆盖成仓库版本，清单外的移除。
+    # 只认仓库里存在的技能名，目标目录里别的东西不碰；运行时生成的 __pycache__ 不参与比较。
+    $srcRoot = Join-Path $Kit "skills\superagent"
+    $kitSkills = @(Get-ChildItem $srcRoot -Directory | ForEach-Object { $_.Name })
+    foreach ($w in $Wanted) {
+        if ($kitSkills -notcontains $w) { Write-Host "  $Label：配置里的技能 $w 在仓库里不存在，跳过" -ForegroundColor Yellow }
+    }
+    foreach ($s in $kitSkills) {
+        $dst = Join-Path $TargetRoot $s
+        if ($Wanted -contains $s) {
+            Write-Host "  $Label + $s"
+            if (-not $DryRun) {
+                New-Item -ItemType Directory -Force $dst | Out-Null
+                robocopy (Join-Path $srcRoot $s) $dst /MIR /XD __pycache__ /NFL /NDL /NJH /NJS /NP | Out-Null
+                if ($LASTEXITCODE -ge 8) { throw "robocopy 同步 $s 到 $dst 失败（退出码 $LASTEXITCODE）" }
+                $global:LASTEXITCODE = 0
+            }
+        } elseif (Test-Path $dst) {
+            Write-Host "  $Label - $s（不在清单里，移除）" -ForegroundColor Yellow
+            if (-not $DryRun) { Remove-Item $dst -Recurse -Force }
+        }
+    }
+    $descSrc = Join-Path $srcRoot "DESCRIPTION.md"
+    $descDst = Join-Path $TargetRoot "DESCRIPTION.md"
+    if (@($Wanted | Where-Object { $kitSkills -contains $_ }).Count -gt 0) {
+        if ((Test-Path $descSrc) -and -not $DryRun) { Copy-Item $descSrc $descDst -Force }
+    } elseif (Test-Path $TargetRoot) {
+        # 这个角色一个 superagent 技能都不要：目录里若只剩分类说明就一起清掉，免得留空分类
+        $rest = @(Get-ChildItem $TargetRoot -Force | Where-Object { $_.Name -ne "DESCRIPTION.md" -and ($kitSkills -notcontains $_.Name) })
+        if ($rest.Count -eq 0) {
+            Write-Host "  $Label - superagent 分类目录（已空）" -ForegroundColor Yellow
+            if (-not $DryRun) { Remove-Item $TargetRoot -Recurse -Force }
+        }
+    }
+}
+function Install-Skills {
+    $srcRoot = Join-Path $Kit "skills\superagent"
+    $all = @(Get-ChildItem $srcRoot -Directory | ForEach-Object { $_.Name })
+    Sync-SkillSet (Join-Path $Home_ "skills\superagent") $all "default"
+    foreach ($role in $allRoles) {
+        $name = $role.profile
+        if (-not $role.PSObject.Properties['skills']) {
+            Write-Host "  $name：配置里没写 skills，保持现状不动" -ForegroundColor DarkGray
+            continue
+        }
+        $profileDir = Join-Path $Home_ "profiles\$name"
+        if (-not (Test-Path $profileDir)) { Write-Host "  $name：profile 目录不存在，跳过" -ForegroundColor Yellow; continue }
+        Sync-SkillSet (Join-Path $profileDir "skills\superagent") @($role.skills) $name
+    }
+}
+
 $Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $Backup = Join-Path $Kit "backup\$Stamp"
+
+if ($SkillsOnly) {
+    Write-Host "技能同步（-SkillsOnly：不动 profile、SOUL、kanban 配置、工具、cron、插件）"
+    Install-Skills
+    Write-Host ""
+    Write-Host "完成。正在跑的会话要等下次重新加载技能才会用上新版。" -ForegroundColor Green
+    exit 0
+}
 
 # ---------- 1. profile ----------
 Write-Host "[1/6] profile"
@@ -138,12 +202,7 @@ foreach ($role in $allRoles) {
     Copy-WithBackup $tmp (Join-Path $Home_ "profiles\$name\SOUL.md") $Backup "$name.SOUL.md"
     Write-Host "  SOUL -> profiles\$name\SOUL.md"
 }
-$skillsTarget = Join-Path $Home_ "skills\superagent"
-if (-not $DryRun) {
-    New-Item -ItemType Directory -Force $skillsTarget | Out-Null
-    Copy-Item (Join-Path $Kit "skills\superagent\*") $skillsTarget -Recurse -Force
-}
-Write-Host "  技能 -> $skillsTarget"
+Install-Skills
 foreach ($dir in @((Join-Path $Home_ "scripts"), (Join-Path $Home_ "profiles\$($router.profile)\scripts"))) {
     if (-not $DryRun) {
         New-Item -ItemType Directory -Force $dir | Out-Null

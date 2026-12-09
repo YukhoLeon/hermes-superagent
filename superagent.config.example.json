@@ -26,31 +26,39 @@
       "computer_use",
       "clarify"
     ],
-    "_display": "建议另在 Router profile 的 config.yaml display: 下写 tool_progress: \"off\"（带引号），否则飞书会播报每一次工具调用。安装脚本不改这项。"
+    "_display": "建议另在 Router profile 的 config.yaml display: 下写 tool_progress: \"off\"（带引号），否则飞书会播报每一次工具调用。安装脚本不改这项。",
+    "skills": []
   },
   "workers": [
     {
       "profile": "coder",
       "description": "编写代码、运行测试、修复 Bug、创建 Pull Request",
-      "model": ""
+      "model": "",
+      "skills": []
     },
     {
       "profile": "researcher",
       "description": "网络研究、资料检索、证据整理与事实核查",
-      "model": ""
+      "model": "",
+      "skills": []
     },
     {
       "profile": "reviewer",
       "description": "代码审查、测试验收、质量与安全检查",
-      "model": ""
+      "model": "",
+      "skills": []
     },
     {
       "profile": "worker",
       "description": "通用执行：不属于编码、研究、审查的其他任务，如文档、表格、数据处理、网页操作、自动化流程",
-      "model": ""
+      "model": "",
+      "skills": [
+        "sa-worker"
+      ]
     }
   ],
   "_workers": "model 留空 = 不改动。工人是 token 的大头，想省钱在这里换。",
+  "_skills": "每个角色的 skills = 要装到该 profile 的 superagent 技能名（本仓库 skills/superagent 下的目录名）。默认 profile 总是装全套作为源头；角色清单外的 superagent 技能会被安装脚本从该角色移除；整个 skills 键不写 = 不动该角色。卡片挂的技能必须装在接卡角色上。改完技能后跑 install.ps1 -SkillsOnly。",
   "kanban": {
     "auto_decompose": false,
     "_auto_decompose": "false = triage 列只记录不执行（observe 模式），不指名的活统一经 Router；true = 内置拆分器自动拆。",

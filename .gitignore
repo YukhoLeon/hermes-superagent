@@ -9,5 +9,8 @@ backup/
 
 __pycache__/
 *.pyc
+
+# Playwright MCP 运行时产物
+.playwright-mcp/
 .DS_Store
 Thumbs.db

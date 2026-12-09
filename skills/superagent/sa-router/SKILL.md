@@ -16,6 +16,8 @@ metadata:
 
 当你是 planer（Router）并且收到一条请求时，按这个流程走。目标是"少占人注意力，多交付价值"。
 
+> 定位：这是参考手册。部署后 Router 实际遵循的是它自己的人设（`souls/planer.md` → `profiles/planer/SOUL.md`），两者不一致时以人设为准。本技能只保留在默认 profile，不分发到各角色。
+
 ## 第一步：判定这条消息要不要变成卡
 
 | 情况 | 做法 |

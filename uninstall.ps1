@@ -4,7 +4,7 @@
 #
 # 做什么：
 #   1. 把各 profile 的 SOUL.md 恢复成 backup\ 里最早的那份（没有备份的只删不恢复）
-#   2. 删除技能目录 skills\superagent
+#   2. 删除技能目录 skills\superagent（默认 profile 和各角色 profile 下的都删）
 #   3. 删除两处 sa_watchdog.py 和它的状态文件
 #   4. 删除名为 sa-watchdog 的 cron
 #   5. 把 kanban.auto_decompose 恢复为 true（Hermes 默认），其余 kanban 键不动
@@ -59,6 +59,7 @@ foreach ($role in $allRoles) {
 
 Write-Host "[2/5] 技能"
 Remove-IfExists (Join-Path $Home_ "skills\superagent")
+foreach ($role in $allRoles) { Remove-IfExists (Join-Path $Home_ "profiles\$($role.profile)\skills\superagent") }
 
 Write-Host "[3/5] 看门狗脚本"
 foreach ($dir in @((Join-Path $Home_ "scripts"), (Join-Path $Home_ "profiles\$($router.profile)\scripts"))) {

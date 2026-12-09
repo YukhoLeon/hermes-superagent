@@ -38,7 +38,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1           # 执行
 hermes gateway restart
 ```
 
-安装脚本幂等，可反复运行。它会：创建缺失的 profile（克隆默认 profile 的模型与密钥）并写描述；安装 SOUL、技能、看门狗脚本；写 kanban 配置；收窄 Router 工具并设置模型；建看门狗 cron；检查飞书白名单并打印该怎么填。它**不会**改 `.env`、不启用插件。
+安装脚本幂等，可反复运行。它会：创建缺失的 profile（克隆默认 profile 的模型与密钥）并写描述；安装 SOUL、技能（默认 profile 装全套，各角色只装配置里 `skills` 列出的）、看门狗脚本；写 kanban 配置；收窄 Router 工具并设置模型；建看门狗 cron；检查飞书白名单并打印该怎么填。它**不会**改 `.env`、不启用插件。只改了技能时用 `install.ps1 -SkillsOnly`，只同步技能，其余不动。
 
 `.env` 里需要你自己填的两行（这是门卫）：
 
@@ -64,8 +64,8 @@ FEISHU_GROUP_POLICY=allowlist
 
 这套东西不只为写代码设计，工人角色随任务变化是常态。角色清单只有一个来源：`superagent.config.json` 的 `workers`。
 
-1. 在 `workers` 里加一行，比如 `{ "profile": "buyer", "description": "供应商询价、比价、下单前核对", "model": "" }`。描述写清楚，Router 按描述派活。
-2. 可选：写 `souls/buyer.md` 定义它的专属纪律。不写则安装时用 `souls/_worker_template.md` 自动生成一份通用工人 SOUL。
+1. 在 `workers` 里加一行，比如 `{ "profile": "writer", "description": "写文案、整理文档、润色稿件", "model": "" }`。描述写清楚，Router 按描述派活。
+2. 可选：写 `souls/writer.md` 定义它的专属纪律。不写则安装时用 `souls/_worker_template.md` 自动生成一份通用工人 SOUL。
 3. 重跑 `install.ps1`。它会创建 profile、装 SOUL，并把新角色渲染进 planer 的"当前可派的角色"清单。
 4. `hermes gateway restart`。
 

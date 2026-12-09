@@ -9,12 +9,14 @@ cron 会把它送到你指定的聊天；没有就什么都不打印，cron 保�
   这类卡看门狗不再立刻重复，只在它挂起超过 REMIND_AFTER_HOURS 还没人处理时提醒一次。
 * 没有订阅的卡（dashboard / 命令行建的）、跑太久的卡、调度器诊断，Kanban 不会推，
   看门狗一发现就汇报。
+* 工人被拉起后迟迟没有第一次心跳（STARTUP_STALL_MINUTES）：进程在、卡显示 running，但其实没开工。
+  2026-11-11 出现过一次，工人在启动阶段挂了 27 分钟，没有任何通知。这类卡单独点名。
 * 同一批事项连续几次一样 -> 沉默；有新增或消失 -> 汇报；全部清空 -> 发一行收尾。
 
 它只读不写：靠 `hermes kanban list / diagnostics / notify-list --json`。
 Hermes 的调度器自己已经负责回收崩溃、超时、失联的 worker。
 
-创建 cron 的命令见 D:\\Hermes\\superagent\\README.md 的"阶段四"。
+cron 由 install.ps1 创建（见 README 的"部署"）。
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import sys
 import time
 from pathlib import Path
 
+STARTUP_STALL_MINUTES = 5  # running 卡被拉起这么久还没有第一次心跳：工人多半卡在启动阶段（正常 10 到 40 秒内就有）
 STALE_MINUTES = 30       # running 卡超过这么久没有任何看板活动（心跳/评论/事件），就点名让人确认一下
 REMIND_AFTER_HOURS = 6   # 事项挂起这么久没人处理，再提醒一次（Kanban 已通知过的卡也只在这时才说）
 STATE_FILE = Path(__file__).with_name(".sa_watchdog_state.json")  # 上次汇报了什么、各事项何时首次出现
@@ -85,22 +88,31 @@ def _subscribed_task_ids() -> tuple[set[str], str | None]:
     return {str(s.get("task_id")) for s in data if isinstance(s, dict) and s.get("task_id")}, None
 
 
-def _last_activity(task: dict) -> float | None:
-    """这张卡最近一次看板活动的时间：`kanban show --json` 事件流（heartbeat / comment / claimed …）
-    的最大时间戳，退而求其次用 started_at。拿不到就返回 None（没有证据不算卡死）。"""
+def _activity(task: dict) -> tuple[float | None, float | None, bool]:
+    """读 `kanban show --json` 的事件流，返回（最近一次活动时间，本次运行被拉起的时间，拉起后是否有过心跳）。
+    最近活动 = 事件 / 评论的最大时间戳，退而求其次用 started_at；拿不到就是 None（没有证据不算卡死）。
+    拉起时间取最后一个 spawned（没有则 claimed）事件；重试的卡以最后一次为准。"""
     tid = task.get("id")
     if not tid:
-        return None
+        return None, None, False
     data = _run_json("kanban", "show", str(tid), "--json")
     stamps: list[float] = []
+    spawned: float | None = None
+    beats: list[float] = []
     if isinstance(data, dict) and "_error" not in data:
         for ev in data.get("events") or []:
-            if isinstance(ev, dict):
-                ts = ev.get("created_at") or ev.get("ts")
-                try:
-                    stamps.append(float(ts))
-                except (TypeError, ValueError):
-                    pass
+            if not isinstance(ev, dict):
+                continue
+            try:
+                ts = float(ev.get("created_at") or ev.get("ts"))
+            except (TypeError, ValueError):
+                continue
+            stamps.append(ts)
+            kind = str(ev.get("kind") or "")
+            if kind in ("spawned", "claimed"):
+                spawned = ts if spawned is None else max(spawned, ts)
+            elif kind == "heartbeat":
+                beats.append(ts)
         for c in data.get("comments") or []:
             if isinstance(c, dict):
                 try:
@@ -112,7 +124,8 @@ def _last_activity(task: dict) -> float | None:
     except (TypeError, ValueError):
         pass
     stamps = [s for s in stamps if s > 0]
-    return max(stamps) if stamps else None
+    has_beat = spawned is not None and any(b >= spawned for b in beats)
+    return (max(stamps) if stamps else None), spawned, has_beat
 
 
 def _diagnostics() -> tuple[list[dict], str | None]:
@@ -184,16 +197,20 @@ def main() -> int:
         errors.append(err)
 
     stale = []
+    not_started = []
     for t in running:
-        last = _last_activity(t)
-        if last is not None and now - last > STALE_MINUTES * 60:
-            t = dict(t, _idle_minutes=int((now - last) // 60))
-            stale.append(t)
+        last, spawned, has_beat = _activity(t)
+        if spawned is not None and not has_beat and now - spawned > STARTUP_STALL_MINUTES * 60:
+            not_started.append(dict(t, _wait_minutes=int((now - spawned) // 60)))
+        elif last is not None and now - last > STALE_MINUTES * 60:
+            stale.append(dict(t, _idle_minutes=int((now - last) // 60)))
 
     # 每个"需要人"的事项：(分组, 唯一键, 显示行, Kanban 是否已经通知过)
     items: list[tuple[str, str, str, bool]] = []
     items += [("blocked", f"blocked:{t.get('id')}", _fmt(t), str(t.get("id")) in subscribed) for t in blocked]
     items += [("review", f"review:{t.get('id')}", _fmt(t), str(t.get("id")) in subscribed) for t in review]
+    items += [("nostart", f"nostart:{t.get('id')}", _fmt(t) + f"（拉起 {t.get('_wait_minutes')} 分钟仍无心跳）", False)
+              for t in not_started]
     items += [("stale", f"stale:{t.get('id')}", _fmt(t) + f"（已 {t.get('_idle_minutes')} 分钟无活动）", False)
               for t in stale]
     items += [("diag", f"diag:{d.get('task_id')}:{d.get('code') or d.get('kind')}",
@@ -258,12 +275,14 @@ def main() -> int:
     titles = {
         "blocked": "需要你回答",
         "review": "等待审阅",
+        "nostart": f"工人被拉起超过 {STARTUP_STALL_MINUTES} 分钟还没有第一次心跳，可能卡在启动阶段。"
+                   "先 hermes kanban tail <id> 看一眼；确认没在干活就 hermes kanban reclaim <id> 让它重新拉起，不要直接删卡",
         "stale": f"运行中但超过 {STALE_MINUTES} 分钟没有任何心跳或评论，请确认是否卡死",
         "diag": "调度器诊断",
         "error": "看门狗自身出错",
     }
     sections = []
-    for group in ("blocked", "review", "stale", "diag", "error"):
+    for group in ("blocked", "review", "nostart", "stale", "diag", "error"):
         lines = [line for g, _, line, _ in reportable if g == group]
         if lines:
             long_ago = group in ("blocked", "review") and any(
